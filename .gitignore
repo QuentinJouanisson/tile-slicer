@@ -1,0 +1,11 @@
+﻿.venv/
+__pycache__/
+*.pyc
+output/
+*.psd
+*.png
+*.jpg
+*.jpeg
+*.tiff
+*.tif
+*.webp
