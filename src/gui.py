@@ -90,6 +90,7 @@ class TileSlicerApp(ctk.CTk):
         self._build_layout()
         self._bind_traces()
         self._toggle_mode_fields()
+        self._toggle_export_fields()
         self._apply_language(auto_fit_panel=True)
 
     def _build_variables(self) -> None:
@@ -263,6 +264,7 @@ class TileSlicerApp(ctk.CTk):
             self.fixed_frame,
             values=["crop", "pad"],
             variable=self.edge_var,
+            command=lambda _v: self._toggle_bg_visibility(),
         )
         self.edge_seg.grid(row=1, column=1, columnspan=3, pady=(6, 0), sticky="ew")
         row += 1
@@ -282,19 +284,27 @@ class TileSlicerApp(ctk.CTk):
             export_grid,
             values=["PNG", "JPEG", "TIFF", "WEBP"],
             variable=self.format_var,
+            command=lambda _v: self._toggle_export_fields(),
         ).grid(row=0, column=1, columnspan=2, sticky="ew", pady=2)
+        row += 1
 
-        self.quality_lbl = ctk.CTkLabel(export_grid, text="", anchor="w")
-        self.quality_lbl.grid(row=1, column=0, sticky="w", padx=(0, 8), pady=2)
-        ctk.CTkSlider(
-            export_grid,
+        # Contextual Quality row (JPEG / WEBP only)
+        self.quality_row = ctk.CTkFrame(self.controls, fg_color="transparent")
+        self.quality_row.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=2)
+        self.quality_row.grid_columnconfigure(1, weight=1)
+
+        self.quality_lbl = ctk.CTkLabel(self.quality_row, text="", anchor="w")
+        self.quality_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
+        self.quality_slider = ctk.CTkSlider(
+            self.quality_row,
             from_=1,
             to=100,
             variable=self.quality_var,
             command=lambda v: self.quality_val_lbl.configure(text=str(int(float(v)))),
-        ).grid(row=1, column=1, sticky="ew", padx=(0, 6), pady=2)
-        self.quality_val_lbl = ctk.CTkLabel(export_grid, text="90", width=32, anchor="e")
-        self.quality_val_lbl.grid(row=1, column=2, sticky="e")
+        )
+        self.quality_slider.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=2)
+        self.quality_val_lbl = ctk.CTkLabel(self.quality_row, text="90", width=32, anchor="e")
+        self.quality_val_lbl.grid(row=0, column=2, sticky="e")
         row += 1
 
         # Background (hex input + safe buttons with padding)
@@ -302,18 +312,18 @@ class TileSlicerApp(ctk.CTk):
         self.bg_lbl.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=(6, 2))
         row += 1
 
-        bg_box = ctk.CTkFrame(self.controls, fg_color="transparent")
-        bg_box.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 10))
-        bg_box.grid_columnconfigure((0, 1, 2), weight=1, uniform="bg_btns")
+        self.bg_box = ctk.CTkFrame(self.controls, fg_color="transparent")
+        self.bg_box.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 10))
+        self.bg_box.grid_columnconfigure((0, 1, 2), weight=1, uniform="bg_btns")
 
-        self.bg_entry = ctk.CTkEntry(bg_box, textvariable=self.bg_var)
+        self.bg_entry = ctk.CTkEntry(self.bg_box, textvariable=self.bg_var)
         self.bg_entry.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
 
-        self.bg_white_btn = ctk.CTkButton(bg_box, text="", height=28, command=lambda: self.bg_var.set("#FFFFFF"))
+        self.bg_white_btn = ctk.CTkButton(self.bg_box, text="", height=28, command=lambda: self.bg_var.set("#FFFFFF"))
         self.bg_white_btn.grid(row=1, column=0, sticky="ew", padx=(0, 3))
-        self.bg_black_btn = ctk.CTkButton(bg_box, text="", height=28, command=lambda: self.bg_var.set("#000000"))
+        self.bg_black_btn = ctk.CTkButton(self.bg_box, text="", height=28, command=lambda: self.bg_var.set("#000000"))
         self.bg_black_btn.grid(row=1, column=1, sticky="ew", padx=3)
-        self.bg_pick_btn = ctk.CTkButton(bg_box, text="", height=28, command=self._pick_color)
+        self.bg_pick_btn = ctk.CTkButton(self.bg_box, text="", height=28, command=self._pick_color)
         self.bg_pick_btn.grid(row=1, column=2, sticky="ew", padx=(3, 0))
         row += 1
 
@@ -426,6 +436,8 @@ class TileSlicerApp(ctk.CTk):
             else:
                 self.status_lbl.configure(text=t("status_ready"))
 
+        self._toggle_export_fields()
+
         if auto_fit_panel:
             self._auto_fit_panel()
         else:
@@ -440,6 +452,8 @@ class TileSlicerApp(ctk.CTk):
             self.edge_var,
             self.scale_var,
             self.max_width_var,
+            self.format_var,
+            self.mode_var,
         ):
             var.trace_add("write", lambda *_args: self._schedule_preview_redraw())
 
@@ -456,7 +470,29 @@ class TileSlicerApp(ctk.CTk):
         else:
             self.grid_frame.grid_remove()
             self.fixed_frame.grid()
+        self._toggle_bg_visibility()
         self._schedule_preview_redraw()
+
+    def _toggle_bg_visibility(self) -> None:
+        fmt = self.format_var.get().upper()
+        needs_bg = (fmt in {"JPEG", "JPG"}) or (
+            self.mode_var.get() == "fixed" and self.edge_var.get() == "pad"
+        )
+        if needs_bg:
+            self.bg_lbl.grid()
+            self.bg_box.grid()
+        else:
+            self.bg_lbl.grid_remove()
+            self.bg_box.grid_remove()
+
+    def _toggle_export_fields(self) -> None:
+        fmt = self.format_var.get().upper()
+        show_quality = fmt in {"JPEG", "JPG", "WEBP"}
+        if show_quality:
+            self.quality_row.grid()
+        else:
+            self.quality_row.grid_remove()
+        self._toggle_bg_visibility()
 
     def _pick_input(self) -> None:
         path_str = filedialog.askopenfilename(
