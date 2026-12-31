@@ -30,6 +30,9 @@ SUPPORTED_EXTENSIONS = (
     ("All files", "*.*"),
 )
 
+PANEL_MIN_WIDTH = 330
+PANEL_MAX_WIDTH = 640
+
 
 def _read_source_dimensions(path: Path) -> tuple[int, int]:
     """Read original dimensions without decoding all pixels when possible."""
@@ -66,8 +69,8 @@ class TileSlicerApp(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
 
-        self.geometry("1160x740")
-        self.minsize(960, 640)
+        self.geometry("1200x760")
+        self.minsize(920, 640)
 
         self._source_dims: tuple[int, int] | None = None
         self._preview_pil: Image.Image | None = None
@@ -78,11 +81,17 @@ class TileSlicerApp(ctk.CTk):
         self._last_output_dir: Path | None = None
         self._last_count: int | None = None
 
+        self._panel_width = 390
+        self._user_resized_panel = False
+        self._drag_start_x = 0
+        self._drag_start_width = self._panel_width
+
         self._build_variables()
         self._build_layout()
         self._bind_traces()
         self._toggle_mode_fields()
-        self._apply_language()
+        self._toggle_export_fields()
+        self._apply_language(auto_fit_panel=True)
 
     def _build_variables(self) -> None:
         self.input_var = tk.StringVar()
@@ -105,52 +114,90 @@ class TileSlicerApp(ctk.CTk):
         self.bg_var = tk.StringVar(value="#FFFFFF")
 
     def _build_layout(self) -> None:
-        self.grid_columnconfigure(0, weight=0, minsize=380)
-        self.grid_columnconfigure(1, weight=1)
+        self.grid_columnconfigure(0, weight=0, minsize=self._panel_width)
+        self.grid_columnconfigure(1, weight=0, minsize=8)
+        self.grid_columnconfigure(2, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        self.controls = ctk.CTkScrollableFrame(self, label_text="")
-        self.controls.grid(row=0, column=0, sticky="nsew", padx=(12, 6), pady=12)
-        self.controls.grid_columnconfigure(1, weight=1)
+        # Left container (scrollable controls)
+        self.left_container = ctk.CTkFrame(self, fg_color="transparent")
+        self.left_container.grid(row=0, column=0, sticky="nsew", padx=(12, 2), pady=12)
+        self.left_container.grid_columnconfigure(0, weight=1)
+        self.left_container.grid_rowconfigure(0, weight=1)
+
+        self.controls = ctk.CTkScrollableFrame(self.left_container, label_text="")
+        self.controls.grid(row=0, column=0, sticky="nsew")
+        self.controls.grid_columnconfigure(0, weight=1)
+        self.controls.grid_columnconfigure(1, weight=0)
 
         row = 0
 
-        self.lang_label = ctk.CTkLabel(self.controls, text="")
-        self.lang_label.grid(row=row, column=0, sticky="w", padx=6, pady=(6, 6))
+        # Language + Auto-fit width
+        lang_bar = ctk.CTkFrame(self.controls, fg_color="transparent")
+        lang_bar.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(6, 8))
+        lang_bar.grid_columnconfigure(0, weight=1)
+
+        self.lang_label = ctk.CTkLabel(lang_bar, text="", anchor="w")
+        self.lang_label.grid(row=0, column=0, sticky="w")
+
+        self.autofit_btn = ctk.CTkButton(
+            lang_bar,
+            text="Auto",
+            width=54,
+            height=28,
+            command=self._auto_fit_panel,
+        )
+        self.autofit_btn.grid(row=0, column=1, padx=(4, 6))
+
         self.lang_menu = ctk.CTkOptionMenu(
-            self.controls,
+            lang_bar,
             values=["EN", "FR"],
             variable=self.lang_var,
             command=self._on_language_change,
-            width=90,
+            width=76,
+            height=28,
         )
-        self.lang_menu.grid(row=row, column=1, columnspan=2, sticky="e", padx=(4, 6), pady=(6, 6))
+        self.lang_menu.grid(row=0, column=2)
         row += 1
 
-        self.source_lbl = ctk.CTkLabel(self.controls, text="")
-        self.source_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=(6, 2))
-        ctk.CTkEntry(self.controls, textvariable=self.input_var).grid(row=row, column=1, sticky="ew", padx=4, pady=(6, 2))
-        ctk.CTkButton(self.controls, text="...", width=36, command=self._pick_input).grid(row=row, column=2, padx=(0, 6), pady=(6, 2))
+        # Source (2 lines for full path readability)
+        self.source_lbl = ctk.CTkLabel(self.controls, text="", anchor="w")
+        self.source_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=(4, 2))
+        self.source_btn = ctk.CTkButton(self.controls, text="...", width=40, height=28, command=self._pick_input)
+        self.source_btn.grid(row=row, column=1, sticky="e", padx=(4, 6), pady=(4, 2))
+        row += 1
+
+        self.source_entry = ctk.CTkEntry(self.controls, textvariable=self.input_var)
+        self.source_entry.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 2))
         row += 1
 
         self.dims_label = ctk.CTkLabel(self.controls, text="", text_color="#9aa5b1", anchor="w")
-        self.dims_label.grid(row=row, column=0, columnspan=3, sticky="w", padx=6, pady=(0, 8))
+        self.dims_label.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=(0, 8))
         row += 1
 
-        self.output_lbl = ctk.CTkLabel(self.controls, text="")
-        self.output_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=2)
-        ctk.CTkEntry(self.controls, textvariable=self.output_var).grid(row=row, column=1, sticky="ew", padx=4, pady=2)
-        ctk.CTkButton(self.controls, text="...", width=36, command=self._pick_output).grid(row=row, column=2, padx=(0, 6), pady=2)
+        # Output (2 lines for full path readability)
+        self.output_lbl = ctk.CTkLabel(self.controls, text="", anchor="w")
+        self.output_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=(4, 2))
+        self.output_btn = ctk.CTkButton(self.controls, text="...", width=40, height=28, command=self._pick_output)
+        self.output_btn.grid(row=row, column=1, sticky="e", padx=(4, 6), pady=(4, 2))
         row += 1
 
-        self.prefix_lbl = ctk.CTkLabel(self.controls, text="")
-        self.prefix_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=(2, 8))
+        self.output_entry = ctk.CTkEntry(self.controls, textvariable=self.output_var)
+        self.output_entry.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 8))
+        row += 1
+
+        # Prefix
+        self.prefix_lbl = ctk.CTkLabel(self.controls, text="", anchor="w")
+        self.prefix_lbl.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=(2, 2))
+        row += 1
+
         self.prefix_entry = ctk.CTkEntry(self.controls, textvariable=self.prefix_var)
-        self.prefix_entry.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(4, 6), pady=(2, 8))
+        self.prefix_entry.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 10))
         row += 1
 
-        self.pre_resize_lbl = ctk.CTkLabel(self.controls, text="", font=ctk.CTkFont(weight="bold"))
-        self.pre_resize_lbl.grid(row=row, column=0, columnspan=3, sticky="w", padx=6, pady=(6, 2))
+        # Pre-Resize
+        self.pre_resize_lbl = ctk.CTkLabel(self.controls, text="", font=ctk.CTkFont(weight="bold"), anchor="w")
+        self.pre_resize_lbl.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=(6, 2))
         row += 1
 
         self.resize_seg = ctk.CTkSegmentedButton(
@@ -159,23 +206,27 @@ class TileSlicerApp(ctk.CTk):
             variable=self.resize_mode_var,
             command=lambda _v: self._toggle_resize_fields(),
         )
-        self.resize_seg.grid(row=row, column=0, columnspan=3, sticky="ew", padx=6, pady=4)
+        self.resize_seg.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=4)
         row += 1
 
-        self.scale_lbl = ctk.CTkLabel(self.controls, text="")
-        self.scale_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=2)
-        self.scale_entry = ctk.CTkEntry(self.controls, textvariable=self.scale_var)
-        self.scale_entry.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(4, 6), pady=2)
+        resize_grid = ctk.CTkFrame(self.controls, fg_color="transparent")
+        resize_grid.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 10))
+        resize_grid.grid_columnconfigure(1, weight=1)
+
+        self.scale_lbl = ctk.CTkLabel(resize_grid, text="", anchor="w")
+        self.scale_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
+        self.scale_entry = ctk.CTkEntry(resize_grid, textvariable=self.scale_var)
+        self.scale_entry.grid(row=0, column=1, sticky="ew", pady=2)
+
+        self.maxw_lbl = ctk.CTkLabel(resize_grid, text="", anchor="w")
+        self.maxw_lbl.grid(row=1, column=0, sticky="w", padx=(0, 8), pady=2)
+        self.maxw_entry = ctk.CTkEntry(resize_grid, textvariable=self.max_width_var)
+        self.maxw_entry.grid(row=1, column=1, sticky="ew", pady=2)
         row += 1
 
-        self.maxw_lbl = ctk.CTkLabel(self.controls, text="")
-        self.maxw_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=(2, 8))
-        self.maxw_entry = ctk.CTkEntry(self.controls, textvariable=self.max_width_var)
-        self.maxw_entry.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(4, 6), pady=(2, 8))
-        row += 1
-
-        self.mode_lbl = ctk.CTkLabel(self.controls, text="", font=ctk.CTkFont(weight="bold"))
-        self.mode_lbl.grid(row=row, column=0, columnspan=3, sticky="w", padx=6, pady=(6, 2))
+        # Slice Mode
+        self.mode_lbl = ctk.CTkLabel(self.controls, text="", font=ctk.CTkFont(weight="bold"), anchor="w")
+        self.mode_lbl.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=(6, 2))
         row += 1
 
         self.mode_seg = ctk.CTkSegmentedButton(
@@ -184,79 +235,99 @@ class TileSlicerApp(ctk.CTk):
             variable=self.mode_var,
             command=lambda _v: self._toggle_mode_fields(),
         )
-        self.mode_seg.grid(row=row, column=0, columnspan=3, sticky="ew", padx=6, pady=4)
+        self.mode_seg.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=4)
         row += 1
 
         self.grid_frame = ctk.CTkFrame(self.controls, fg_color="transparent")
-        self.grid_frame.grid(row=row, column=0, columnspan=3, sticky="ew", padx=4, pady=2)
+        self.grid_frame.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 10))
         self.grid_frame.grid_columnconfigure((1, 3), weight=1)
         self.rows_lbl = ctk.CTkLabel(self.grid_frame, text="")
-        self.rows_lbl.grid(row=0, column=0, padx=4)
-        ctk.CTkEntry(self.grid_frame, textvariable=self.rows_var, width=64).grid(row=0, column=1, padx=4, sticky="ew")
+        self.rows_lbl.grid(row=0, column=0, padx=(0, 4))
+        ctk.CTkEntry(self.grid_frame, textvariable=self.rows_var, width=64).grid(row=0, column=1, padx=(0, 8), sticky="ew")
         self.cols_lbl = ctk.CTkLabel(self.grid_frame, text="")
-        self.cols_lbl.grid(row=0, column=2, padx=4)
-        ctk.CTkEntry(self.grid_frame, textvariable=self.cols_var, width=64).grid(row=0, column=3, padx=4, sticky="ew")
+        self.cols_lbl.grid(row=0, column=2, padx=(0, 4))
+        ctk.CTkEntry(self.grid_frame, textvariable=self.cols_var, width=64).grid(row=0, column=3, sticky="ew")
         row += 1
 
         self.fixed_frame = ctk.CTkFrame(self.controls, fg_color="transparent")
-        self.fixed_frame.grid(row=row, column=0, columnspan=3, sticky="ew", padx=4, pady=2)
+        self.fixed_frame.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(2, 10))
         self.fixed_frame.grid_columnconfigure((1, 3), weight=1)
         self.tile_w_lbl = ctk.CTkLabel(self.fixed_frame, text="")
-        self.tile_w_lbl.grid(row=0, column=0, padx=4)
-        ctk.CTkEntry(self.fixed_frame, textvariable=self.tile_w_var, width=72).grid(row=0, column=1, padx=4, sticky="ew")
+        self.tile_w_lbl.grid(row=0, column=0, padx=(0, 4))
+        ctk.CTkEntry(self.fixed_frame, textvariable=self.tile_w_var, width=72).grid(row=0, column=1, padx=(0, 8), sticky="ew")
         self.tile_h_lbl = ctk.CTkLabel(self.fixed_frame, text="")
-        self.tile_h_lbl.grid(row=0, column=2, padx=4)
-        ctk.CTkEntry(self.fixed_frame, textvariable=self.tile_h_var, width=72).grid(row=0, column=3, padx=4, sticky="ew")
+        self.tile_h_lbl.grid(row=0, column=2, padx=(0, 4))
+        ctk.CTkEntry(self.fixed_frame, textvariable=self.tile_h_var, width=72).grid(row=0, column=3, sticky="ew")
         self.edges_lbl = ctk.CTkLabel(self.fixed_frame, text="")
-        self.edges_lbl.grid(row=1, column=0, padx=4, pady=(6, 0))
+        self.edges_lbl.grid(row=1, column=0, padx=(0, 4), pady=(6, 0))
         self.edge_seg = ctk.CTkSegmentedButton(
             self.fixed_frame,
             values=["crop", "pad"],
             variable=self.edge_var,
+            command=lambda _v: self._toggle_bg_visibility(),
         )
-        self.edge_seg.grid(row=1, column=1, columnspan=3, padx=4, pady=(6, 0), sticky="ew")
+        self.edge_seg.grid(row=1, column=1, columnspan=3, pady=(6, 0), sticky="ew")
         row += 1
 
-        self.export_lbl = ctk.CTkLabel(self.controls, text="", font=ctk.CTkFont(weight="bold"))
-        self.export_lbl.grid(row=row, column=0, columnspan=3, sticky="w", padx=6, pady=(10, 2))
+        # Export
+        self.export_lbl = ctk.CTkLabel(self.controls, text="", font=ctk.CTkFont(weight="bold"), anchor="w")
+        self.export_lbl.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=(6, 2))
         row += 1
 
-        self.format_lbl = ctk.CTkLabel(self.controls, text="")
-        self.format_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=2)
+        export_grid = ctk.CTkFrame(self.controls, fg_color="transparent")
+        export_grid.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=2)
+        export_grid.grid_columnconfigure(1, weight=1)
+
+        self.format_lbl = ctk.CTkLabel(export_grid, text="", anchor="w")
+        self.format_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
         ctk.CTkOptionMenu(
-            self.controls,
+            export_grid,
             values=["PNG", "JPEG", "TIFF", "WEBP"],
             variable=self.format_var,
-        ).grid(row=row, column=1, columnspan=2, sticky="ew", padx=(4, 6), pady=2)
+            command=lambda _v: self._toggle_export_fields(),
+        ).grid(row=0, column=1, columnspan=2, sticky="ew", pady=2)
         row += 1
 
-        self.quality_lbl = ctk.CTkLabel(self.controls, text="")
-        self.quality_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=2)
-        self.quality_val_lbl = ctk.CTkLabel(self.controls, text="90", width=36)
-        self.quality_val_lbl.grid(row=row, column=2, sticky="e", padx=(0, 6))
-        ctk.CTkSlider(
-            self.controls,
+        # Contextual Quality row (JPEG / WEBP only)
+        self.quality_row = ctk.CTkFrame(self.controls, fg_color="transparent")
+        self.quality_row.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=2)
+        self.quality_row.grid_columnconfigure(1, weight=1)
+
+        self.quality_lbl = ctk.CTkLabel(self.quality_row, text="", anchor="w")
+        self.quality_lbl.grid(row=0, column=0, sticky="w", padx=(0, 8), pady=2)
+        self.quality_slider = ctk.CTkSlider(
+            self.quality_row,
             from_=1,
             to=100,
             variable=self.quality_var,
             command=lambda v: self.quality_val_lbl.configure(text=str(int(float(v)))),
-        ).grid(row=row, column=1, sticky="ew", padx=4, pady=2)
+        )
+        self.quality_slider.grid(row=0, column=1, sticky="ew", padx=(0, 6), pady=2)
+        self.quality_val_lbl = ctk.CTkLabel(self.quality_row, text="90", width=32, anchor="e")
+        self.quality_val_lbl.grid(row=0, column=2, sticky="e")
         row += 1
 
-        self.bg_lbl = ctk.CTkLabel(self.controls, text="")
-        self.bg_lbl.grid(row=row, column=0, sticky="w", padx=6, pady=(2, 8))
-        bg_row = ctk.CTkFrame(self.controls, fg_color="transparent")
-        bg_row.grid(row=row, column=1, columnspan=2, sticky="ew", padx=(4, 6), pady=(2, 8))
-        bg_row.grid_columnconfigure(0, weight=1)
-        ctk.CTkEntry(bg_row, textvariable=self.bg_var).grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self.bg_white_btn = ctk.CTkButton(bg_row, text="", width=54, command=lambda: self.bg_var.set("#FFFFFF"))
-        self.bg_white_btn.grid(row=0, column=1, padx=2)
-        self.bg_black_btn = ctk.CTkButton(bg_row, text="", width=54, command=lambda: self.bg_var.set("#000000"))
-        self.bg_black_btn.grid(row=0, column=2, padx=2)
-        self.bg_pick_btn = ctk.CTkButton(bg_row, text="", width=54, command=self._pick_color)
-        self.bg_pick_btn.grid(row=0, column=3, padx=(2, 0))
+        # Background (hex input + safe buttons with padding)
+        self.bg_lbl = ctk.CTkLabel(self.controls, text="", anchor="w")
+        self.bg_lbl.grid(row=row, column=0, columnspan=2, sticky="w", padx=6, pady=(6, 2))
         row += 1
 
+        self.bg_box = ctk.CTkFrame(self.controls, fg_color="transparent")
+        self.bg_box.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(0, 10))
+        self.bg_box.grid_columnconfigure((0, 1, 2), weight=1, uniform="bg_btns")
+
+        self.bg_entry = ctk.CTkEntry(self.bg_box, textvariable=self.bg_var)
+        self.bg_entry.grid(row=0, column=0, columnspan=3, sticky="ew", pady=(0, 6))
+
+        self.bg_white_btn = ctk.CTkButton(self.bg_box, text="", height=28, command=lambda: self.bg_var.set("#FFFFFF"))
+        self.bg_white_btn.grid(row=1, column=0, sticky="ew", padx=(0, 3))
+        self.bg_black_btn = ctk.CTkButton(self.bg_box, text="", height=28, command=lambda: self.bg_var.set("#000000"))
+        self.bg_black_btn.grid(row=1, column=1, sticky="ew", padx=3)
+        self.bg_pick_btn = ctk.CTkButton(self.bg_box, text="", height=28, command=self._pick_color)
+        self.bg_pick_btn.grid(row=1, column=2, sticky="ew", padx=(3, 0))
+        row += 1
+
+        # Run button
         self.run_btn = ctk.CTkButton(
             self.controls,
             text="",
@@ -264,10 +335,19 @@ class TileSlicerApp(ctk.CTk):
             font=ctk.CTkFont(weight="bold"),
             command=self._start_slicing,
         )
-        self.run_btn.grid(row=row, column=0, columnspan=3, sticky="ew", padx=6, pady=(10, 6))
+        self.run_btn.grid(row=row, column=0, columnspan=2, sticky="ew", padx=6, pady=(8, 8))
 
+        # Manual splitter between left panel and right preview
+        self.splitter = tk.Frame(self, bg="#2b303a", cursor="sb_h_double_arrow", width=6)
+        self.splitter.grid(row=0, column=1, sticky="ns", padx=1, pady=12)
+        self.splitter.bind("<ButtonPress-1>", self._on_splitter_press)
+        self.splitter.bind("<B1-Motion>", self._on_splitter_drag)
+        self.splitter.bind("<Enter>", lambda _e: self.splitter.configure(bg="#38bdf8"))
+        self.splitter.bind("<Leave>", lambda _e: self.splitter.configure(bg="#2b303a"))
+
+        # Right column: preview + progress
         right = ctk.CTkFrame(self)
-        right.grid(row=0, column=1, sticky="nsew", padx=(6, 12), pady=12)
+        right.grid(row=0, column=2, sticky="nsew", padx=(2, 12), pady=12)
         right.grid_rowconfigure(0, weight=1)
         right.grid_columnconfigure(0, weight=1)
 
@@ -289,11 +369,35 @@ class TileSlicerApp(ctk.CTk):
         self.status_lbl = ctk.CTkLabel(footer, text="", text_color="#9aa5b1", anchor="w")
         self.status_lbl.grid(row=2, column=0, sticky="w")
 
+    def _set_panel_width(self, width: int) -> None:
+        clamped = max(PANEL_MIN_WIDTH, min(PANEL_MAX_WIDTH, int(width)))
+        self._panel_width = clamped
+        self.grid_columnconfigure(0, weight=0, minsize=clamped)
+        self._schedule_preview_redraw()
+
+    def _auto_fit_panel(self) -> None:
+        self._user_resized_panel = False
+        self.update_idletasks()
+        needed = max(
+            self.controls.winfo_reqwidth(),
+            self.bg_white_btn.winfo_reqwidth() + self.bg_black_btn.winfo_reqwidth() + self.bg_pick_btn.winfo_reqwidth() + 56,
+        )
+        self._set_panel_width(needed + 36)
+
+    def _on_splitter_press(self, event: tk.Event) -> None:
+        self._drag_start_x = event.x_root
+        self._drag_start_width = self._panel_width
+
+    def _on_splitter_drag(self, event: tk.Event) -> None:
+        self._user_resized_panel = True
+        delta = event.x_root - self._drag_start_x
+        self._set_panel_width(self._drag_start_width + delta)
+
     def _on_language_change(self, value: str) -> None:
         self.i18n.lang = "fr" if value == "FR" else "en"
-        self._apply_language()
+        self._apply_language(auto_fit_panel=not self._user_resized_panel)
 
-    def _apply_language(self) -> None:
+    def _apply_language(self, auto_fit_panel: bool = False) -> None:
         t = self.i18n.t
         self.title(t("app_title"))
         self.controls.configure(label_text=t("panel_settings"))
@@ -332,7 +436,12 @@ class TileSlicerApp(ctk.CTk):
             else:
                 self.status_lbl.configure(text=t("status_ready"))
 
-        self._schedule_preview_redraw()
+        self._toggle_export_fields()
+
+        if auto_fit_panel:
+            self._auto_fit_panel()
+        else:
+            self._schedule_preview_redraw()
 
     def _bind_traces(self) -> None:
         for var in (
@@ -343,6 +452,8 @@ class TileSlicerApp(ctk.CTk):
             self.edge_var,
             self.scale_var,
             self.max_width_var,
+            self.format_var,
+            self.mode_var,
         ):
             var.trace_add("write", lambda *_args: self._schedule_preview_redraw())
 
@@ -359,7 +470,29 @@ class TileSlicerApp(ctk.CTk):
         else:
             self.grid_frame.grid_remove()
             self.fixed_frame.grid()
+        self._toggle_bg_visibility()
         self._schedule_preview_redraw()
+
+    def _toggle_bg_visibility(self) -> None:
+        fmt = self.format_var.get().upper()
+        needs_bg = (fmt in {"JPEG", "JPG"}) or (
+            self.mode_var.get() == "fixed" and self.edge_var.get() == "pad"
+        )
+        if needs_bg:
+            self.bg_lbl.grid()
+            self.bg_box.grid()
+        else:
+            self.bg_lbl.grid_remove()
+            self.bg_box.grid_remove()
+
+    def _toggle_export_fields(self) -> None:
+        fmt = self.format_var.get().upper()
+        show_quality = fmt in {"JPEG", "JPG", "WEBP"}
+        if show_quality:
+            self.quality_row.grid()
+        else:
+            self.quality_row.grid_remove()
+        self._toggle_bg_visibility()
 
     def _pick_input(self) -> None:
         path_str = filedialog.askopenfilename(
